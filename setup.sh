@@ -57,8 +57,19 @@ nohup x11vnc -display :99 -rfbport 5900 -rfbauth "$HOME/.vnc/passwd" -forever -s
 sleep 1
 websockify -D --web=/usr/share/novnc/ 6080 localhost:5900
 
-log "Accepting Android SDK licenses..."
+log "Locating Android SDK tools..."
+export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+CMDLINE_BIN=$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager -exec dirname {} \; 2>/dev/null | head -n1 || true)
+if [ -z "$CMDLINE_BIN" ]; then
+  err "sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+  exit 1
+fi
+export PATH="$CMDLINE_BIN:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+
+log "Accepting Android SDK licenses & installing Android 15 (API 35)..."
 yes | sdkmanager --licenses >/dev/null 2>&1 || true
+sdkmanager --install "platform-tools" "emulator" "platforms;android-35" "$SYS_IMG"
 
 log "Creating Android 15 (API 35) AVD '$AVD_NAME'..."
 echo "no" | avdmanager create avd \

@@ -11,6 +11,9 @@ NC='\033[0m'
 
 FAILED=0
 
+export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+
 if adb devices | grep -q "emulator-.*device"; then
   VER=$(adb shell getprop ro.build.version.release | tr -d '\r')
   SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')

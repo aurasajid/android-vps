@@ -28,16 +28,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Maximize Build Space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          tool-cache: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
+      - name: Free Disk Space (Keep Android SDK)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL
+          df -h
 
       - name: Connect to Tailscale
         uses: tailscale/github-action@v4
@@ -51,16 +45,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android 15 SDK & Emulator
-        uses: android-actions/setup-android@v4
-        with:
-          packages: |
-            platform-tools
-            emulator
-            platforms;android-35
-            system-images;android-35;google_apis_playstore;x86_64
-
-      - name: Boot Android 15 & Browser GUI
+      - name: Install & Boot Android 15 + Browser GUI
         run: |
           sed -i 's/\r$//' ./setup.sh ./verify.sh
           chmod +x ./setup.sh ./verify.sh
