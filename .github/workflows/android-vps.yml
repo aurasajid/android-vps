@@ -1,0 +1,89 @@
+name: 📱 Free GitHub Android 15 VPS - GUI + Tailscale
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_hours:
+        description: '⏱️ Session Duration (hours)'
+        required: true
+        default: '6'
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+          - '5'
+          - '6'
+
+jobs:
+  android-vps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 359
+
+    env:
+      VPS_PASSWORD: ${{ secrets.VPS_PASSWORD || 'luffy@123' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Maximize Build Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          hostname: gh-android15-${{ github.run_id }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android 15 SDK & Emulator
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            emulator
+            platforms;android-35
+            system-images;android-35;google_apis_playstore;x86_64
+
+      - name: Boot Android 15 & Browser GUI
+        run: |
+          sed -i 's/\r$//' ./setup.sh ./verify.sh
+          chmod +x ./setup.sh ./verify.sh
+          ./setup.sh
+
+      - name: Verify Android 15 VPS
+        run: ./verify.sh
+
+      - name: Display connection information
+        run: |
+          TS_IP=$(tailscale ip -4 2>/dev/null | head -n1 || echo "not-connected")
+          echo ""
+          echo "=================================================="
+          echo "🟢 ANDROID 15 VPS IS READY"
+          echo "=================================================="
+          echo "  Tailscale IP : $TS_IP"
+          echo "  Browser GUI  : http://$TS_IP:6080/vnc.html?autoconnect=true&resize=scale"
+          echo "  VNC Password : $VPS_PASSWORD"
+          echo "  ADB / scrcpy : adb connect $TS_IP:5555"
+          echo "=================================================="
+          echo ""
+
+      - name: Keep Android 15 VPS Alive
+        run: |
+          echo "Android 15 VPS is running. Do not cancel this job."
+          sleep 21500
