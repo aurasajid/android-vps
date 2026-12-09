@@ -37,25 +37,28 @@ else
   ACCEL_FLAG="-accel off"
 fi
 
-log "Installing virtual display, VNC, noVNC, and emulator runtime libraries..."
+log "Installing virtual display, VNC, noVNC, and Qt/XCB emulator libraries..."
 sudo apt-get update -y
 sudo apt-get install -y --no-install-recommends \
   xvfb openbox x11vnc novnc python3-websockify python3-numpy \
-  socat libpulse0 \
-  libgl1 libglu1-mesa libnss3 libxkbcommon-x11-0 libxcb-cursor0
+  socat curl jq libpulse0 \
+  libgl1 libglu1-mesa libopengl0 libnss3 \
+  libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 \
+  libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+  libxcb-shape0 libxcb-sync1 libxcb-xfixes0
 
 log "Starting virtual display (:99) and Openbox window manager..."
-nohup Xvfb :99 -screen 0 1280x960x24 -ac +extension GLX +render -noreset >/tmp/xvfb.log 2>&1 &
+nohup Xvfb :99 -screen 0 1280x960x24 -ac +extension GLX +render -noreset </dev/null >/tmp/xvfb.log 2>&1 &
 sleep 2
-DISPLAY=:99 nohup openbox >/tmp/openbox.log 2>&1 &
+DISPLAY=:99 nohup openbox </dev/null >/tmp/openbox.log 2>&1 &
 sleep 1
 
 log "Configuring VNC password and starting x11vnc + noVNC (port 6080)..."
 mkdir -p "$HOME/.vnc"
 x11vnc -storepasswd "$VPS_PASSWORD" "$HOME/.vnc/passwd"
-nohup x11vnc -display :99 -rfbport 5900 -rfbauth "$HOME/.vnc/passwd" -forever -shared -xkb >/tmp/x11vnc.log 2>&1 &
+nohup x11vnc -display :99 -rfbport 5900 -rfbauth "$HOME/.vnc/passwd" -forever -shared -xkb </dev/null >/tmp/x11vnc.log 2>&1 &
 sleep 1
-websockify -D --web=/usr/share/novnc/ 6080 localhost:5900
+nohup websockify --web=/usr/share/novnc/ 6080 localhost:5900 </dev/null >/tmp/websockify.log 2>&1 &
 
 log "Locating Android SDK tools..."
 export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -69,7 +72,7 @@ export PATH="$CMDLINE_BIN:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$P
 
 log "Accepting Android SDK licenses & installing Android 15 (API 35)..."
 yes | sdkmanager --licenses >/dev/null 2>&1 || true
-sdkmanager --install "platform-tools" "emulator" "platforms;android-35" "$SYS_IMG"
+sdkmanager --install "platform-tools" "emulator" "platforms;android-35" "$SYS_IMG" </dev/null
 
 log "Creating Android 15 (API 35) AVD '$AVD_NAME'..."
 echo "no" | avdmanager create avd \
@@ -92,6 +95,8 @@ disk.dataPartition.size=8G
 EOF
 fi
 
+USE_SCRCPY_FALLBACK=0
+
 log "Starting Android 15 emulator on virtual display..."
 DISPLAY=:99 nohup "$ANDROID_HOME/emulator/emulator" \
   -avd "$AVD_NAME" \
@@ -102,23 +107,50 @@ DISPLAY=:99 nohup "$ANDROID_HOME/emulator/emulator" \
   -no-snapshot \
   -memory 4096 \
   -cores 4 \
-  >/tmp/emulator.log 2>&1 &
+  </dev/null >/tmp/emulator.log 2>&1 &
+EMU_PID=$!
 
-log "Waiting for Android 15 to finish booting (this usually takes 1-3 minutes)..."
-adb wait-for-device
+sleep 8
+if ! kill -0 "$EMU_PID" 2>/dev/null; then
+  warn "GUI emulator exited early. Falling back to headless emulator + scrcpy..."
+  cat /tmp/emulator.log || true
+  USE_SCRCPY_FALLBACK=1
+  nohup "$ANDROID_HOME/emulator/emulator" \
+    -avd "$AVD_NAME" \
+    -no-window \
+    -gpu swiftshader_indirect \
+    $ACCEL_FLAG \
+    -no-audio \
+    -no-boot-anim \
+    -no-snapshot \
+    -memory 4096 \
+    -cores 4 \
+    </dev/null >/tmp/emulator.log 2>&1 &
+  EMU_PID=$!
+fi
+
+log "Waiting for Android 15 to finish booting (up to 5 minutes)..."
 BOOTED=0
-for _ in $(seq 1 120); do
+for i in $(seq 1 100); do
+  if ! kill -0 "$EMU_PID" 2>/dev/null; then
+    err "Emulator process died unexpectedly! Last logs:"
+    tail -n 60 /tmp/emulator.log || true
+    exit 1
+  fi
   STATUS=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
   if [ "$STATUS" = "1" ]; then
     BOOTED=1
     break
   fi
+  if [ $((i % 10)) -eq 0 ]; then
+    log "Still booting Android 15... (${i}x3s elapsed)"
+  fi
   sleep 3
 done
 
 if [ "$BOOTED" -ne 1 ]; then
-  err "Android 15 failed to boot within timeout. Last emulator logs:"
-  tail -n 40 /tmp/emulator.log || true
+  err "Android 15 failed to boot within 5 minutes. Last emulator logs:"
+  tail -n 60 /tmp/emulator.log || true
   exit 1
 fi
 
@@ -126,10 +158,20 @@ fi
 adb shell input keyevent 82 || true
 adb shell settings put global stay_on_while_plugged_in 3 || true
 
-# Forward ADB port 5555 over Tailscale IP if connected (allows scrcpy / remote adb)
+# If GUI window crashed and we used headless fallback, display screen via scrcpy on :99
+if [ "$USE_SCRCPY_FALLBACK" -eq 1 ]; then
+  log "Downloading latest scrcpy for virtual display..."
+  SCRCPY_URL=$(curl -fsSL https://api.github.com/repos/Genymobile/scrcpy/releases/latest | jq -r '.assets[] | select(.name | test("scrcpy-linux-x86_64-.*\\.tar\\.gz$")) | .browser_download_url' | head -n1)
+  curl -fsSL "$SCRCPY_URL" -o /tmp/scrcpy.tar.gz
+  mkdir -p /tmp/scrcpy && tar -xzf /tmp/scrcpy.tar.gz -C /tmp/scrcpy --strip-components=1
+  DISPLAY=:99 nohup /tmp/scrcpy/scrcpy --window-title "Android 15" --max-size 900 </dev/null >/tmp/scrcpy.log 2>&1 &
+  sleep 2
+fi
+
+# Forward ADB port 5555 over Tailscale IP if connected (allows remote scrcpy / adb)
 TS_IP=$(tailscale ip -4 2>/dev/null | head -n1 || true)
 if [ -n "$TS_IP" ]; then
-  nohup socat "TCP-LISTEN:5555,bind=${TS_IP},fork,reuseaddr" TCP:127.0.0.1:5555 >/tmp/socat.log 2>&1 &
+  nohup socat "TCP-LISTEN:5555,bind=${TS_IP},fork,reuseaddr" TCP:127.0.0.1:5555 </dev/null >/tmp/socat.log 2>&1 &
   log "ADB exposed on ${TS_IP}:5555"
 fi
 
