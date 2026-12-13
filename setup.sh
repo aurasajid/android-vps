@@ -63,6 +63,16 @@ nohup websockify --web=/usr/share/novnc/ 6080 localhost:5900 </dev/null >/tmp/we
 log "Locating Android SDK tools..."
 export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
+# ---------------------------------------------------------------------------
+# FIX: Pin the AVD home directory so avdmanager (creates) and the emulator
+# (reads) agree on where AVDs live. Without this, avdmanager may write to
+# $HOME/.android/avd while the emulator looks under the SDK, causing
+# "Unknown AVD name [android15]" / "there is no file android15.ini".
+# ---------------------------------------------------------------------------
+export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
+mkdir -p "$ANDROID_AVD_HOME"
+
 CMDLINE_BIN=$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -type f -name sdkmanager -exec dirname {} \; 2>/dev/null | head -n1 || true)
 if [ -z "$CMDLINE_BIN" ]; then
   err "sdkmanager not found under $ANDROID_HOME/cmdline-tools"
@@ -74,13 +84,32 @@ log "Accepting Android SDK licenses & installing Android 15 (API 35)..."
 yes | sdkmanager --licenses >/dev/null 2>&1 || true
 sdkmanager --install "platform-tools" "emulator" "platforms;android-35" "$SYS_IMG" </dev/null
 
-log "Creating Android 15 (API 35) AVD '$AVD_NAME'..."
+log "Creating Android 15 (API 35) AVD '$AVD_NAME' in $ANDROID_AVD_HOME..."
 echo "no" | avdmanager create avd \
   --force \
   --name "$AVD_NAME" \
-  --package "$SYS_IMG"
+  --package "$SYS_IMG" \
+  --path "$ANDROID_AVD_HOME/${AVD_NAME}.avd"
 
-AVD_INI="$HOME/.android/avd/${AVD_NAME}.avd/config.ini"
+# ---------------------------------------------------------------------------
+# FIX: Fail fast if the AVD was not actually created/registered.
+# ---------------------------------------------------------------------------
+if [ ! -f "$ANDROID_AVD_HOME/${AVD_NAME}.ini" ]; then
+  err "AVD creation failed: $ANDROID_AVD_HOME/${AVD_NAME}.ini not found"
+  ls -la "$ANDROID_AVD_HOME" || true
+  exit 1
+fi
+
+log "Verifying AVD is visible to the emulator..."
+if ! "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx "$AVD_NAME"; then
+  err "Emulator cannot see AVD '$AVD_NAME'. Available AVDs:"
+  "$ANDROID_HOME/emulator/emulator" -list-avds || true
+  ls -la "$ANDROID_AVD_HOME" || true
+  exit 1
+fi
+log "AVD '$AVD_NAME' registered and visible to emulator."
+
+AVD_INI="$ANDROID_AVD_HOME/${AVD_NAME}.avd/config.ini"
 if [ -f "$AVD_INI" ]; then
   cat >> "$AVD_INI" << 'EOF'
 hw.ramSize=4096
